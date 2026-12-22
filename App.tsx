@@ -522,33 +522,40 @@ function findYoutubeArtworkMatch(
   title: string,
   artist: string,
 ) {
-  if (!artist) {
-    return findArtworkMatch(
-      results,
-      title,
-      '',
-      (result) => result.title,
-      (result) => result.artist,
+  const expectedTitle = normalizeArtworkSearchText(title);
+  const titleMatches = (candidateTitle: string) => {
+    const normalizedTitle = normalizeArtworkSearchText(candidateTitle);
+    return (
+      getTextSimilarity(title, candidateTitle) >= 0.9 ||
+      (expectedTitle.length >= 4 && ` ${normalizedTitle} `.includes(` ${expectedTitle} `))
     );
+  };
+
+  if (!artist) {
+    const matchingTitles = results.filter((result) => titleMatches(result.title));
+    const matchingArtists = new Set(
+      matchingTitles.map((result) => normalizeArtworkSearchText(result.artist)),
+    );
+    return matchingTitles.length > 0 &&
+      matchingArtists.size === 1 &&
+      !matchingArtists.has('')
+      ? matchingTitles[0]
+      : undefined;
   }
 
-  const expectedTitle = normalizeArtworkSearchText(title);
   const expectedArtist = normalizeArtworkSearchText(artist);
   return results.find((result) => {
     const candidateTitle = normalizeArtworkSearchText(result.title);
     const candidateArtist = normalizeArtworkSearchText(
       result.artist.replace(/\s*-\s*(?:topic|vevo)\s*$/i, ''),
     );
-    const titleMatches =
-      getTextSimilarity(title, result.title) >= 0.9 ||
-      (` ${candidateTitle} `.includes(` ${expectedTitle} `) &&
-        ` ${candidateTitle} `.includes(` ${expectedArtist} `));
+    const hasExpectedArtistInTitle =
+      ` ${candidateTitle} `.includes(` ${expectedArtist} `);
     const artistMatches =
       candidateArtist === expectedArtist ||
       ` ${candidateArtist} `.includes(` ${expectedArtist} `) ||
-      (` ${candidateTitle} `.includes(` ${expectedArtist} `) &&
-        ` ${candidateTitle} `.includes(` ${expectedTitle} `));
-    return titleMatches && artistMatches;
+      hasExpectedArtistInTitle;
+    return titleMatches(result.title) && artistMatches;
   });
 }
 
@@ -559,6 +566,7 @@ async function findYoutubeArtwork(
 ) {
   try {
     const queries = [...new Set([
+      [artist, `"${title}"`].filter(Boolean).join(' '),
       [artist, title].filter(Boolean).join(' '),
       `"${title}"`,
     ])];
