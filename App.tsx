@@ -48,7 +48,7 @@ type Playlist = {
 };
 
 const PLAYLISTS_STORAGE_KEY = 'tempv2.playlists.v1';
-const ONLINE_ARTWORK_CACHE_KEY = 'tempv2.online-artwork.v2';
+const ONLINE_ARTWORK_CACHE_KEY = 'tempv2.online-artwork.v3';
 const VISUALIZER_BAR_COUNT = 32;
 const ARTWORK_PALETTES = [
   { background: '#24344A', accent: '#7AB8C8', shade: '#5762A5' },
@@ -564,6 +564,41 @@ function findYoutubeArtworkMatch(
   });
 }
 
+function findYoutubeHtmlArtwork(
+  html: string,
+  title: string,
+  artist: string,
+): string | undefined {
+  const expectedTitle = normalizeArtworkSearchText(title);
+  const expectedArtist = normalizeArtworkSearchText(artist);
+  const ids = [...new Set([
+    ...[...html.matchAll(/["']\/watch\?v=([a-zA-Z0-9_-]{11})["']/g)].map((match) => match[1]),
+    ...[...html.matchAll(/["']videoId["']\s*:\s*["']([a-zA-Z0-9_-]{11})["']/g)].map((match) => match[1]),
+  ])];
+
+  for (const id of ids) {
+    const idIndex = html.indexOf(id);
+    if (idIndex < 0) continue;
+    const surrounding = html.slice(
+      Math.max(0, idIndex - 6000),
+      Math.min(html.length, idIndex + 6000),
+    );
+    const normalizedSurrounding = normalizeArtworkSearchText(
+      surrounding
+        .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) =>
+          String.fromCharCode(Number.parseInt(hex, 16)),
+        )
+        .replace(/\\[nrt]/g, ' ')
+        .replace(/\\(["'\\/])/g, '$1'),
+    );
+    if (!normalizedSurrounding.includes(expectedTitle)) continue;
+    if (expectedArtist &&
+      !normalizedSurrounding.includes(expectedArtist)) continue;
+    return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  }
+  return undefined;
+}
+
 async function findYoutubeArtwork(
   title: string,
   artist: string,
@@ -597,6 +632,8 @@ async function findYoutubeArtwork(
             clearTimeout(timeout);
           }
 
+          const htmlMatch = findYoutubeHtmlArtwork(html, title, artist);
+          if (htmlMatch) return await saveDownloadedArtwork(htmlMatch, cacheKey);
           const results = findYoutubeArtworkResults(extractYoutubeInitialData(html));
           const match = findYoutubeArtworkMatch(results, title, artist);
           if (match?.artworkUri) return await saveDownloadedArtwork(match.artworkUri, cacheKey);
