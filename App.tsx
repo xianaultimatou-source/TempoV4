@@ -341,10 +341,68 @@ function getFilenameSearchTerms(name: string) {
 function getArtworkSearchTerms(item: MediaFile) {
   const filenameTerms = getFilenameSearchTerms(item.name);
   const titleTerms = item.title ? getFilenameSearchTerms(item.title) : { title: '', artist: '' };
+  const cleanTitle = (value: string) =>
+    value
+      .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+      .replace(/\b(?:official|audio|video|lyrics?|clip|visualizer|hd|4k)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
   return {
-    title: titleTerms.title || filenameTerms.title || item.title || '',
+    title: cleanTitle(titleTerms.title || filenameTerms.title || item.title || ''),
     artist: item.artist || titleTerms.artist || filenameTerms.artist,
   };
+}
+
+function normalizeArtworkSearchText(value: string) {
+  return normalizeFolderName(value).replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function getTextSimilarity(first: string, second: string) {
+  const normalizedFirst = normalizeArtworkSearchText(first);
+  const normalizedSecond = normalizeArtworkSearchText(second);
+  if (!normalizedFirst || !normalizedSecond) return 0;
+  if (normalizedFirst === normalizedSecond) return 1;
+  if (
+    normalizedFirst.startsWith(`${normalizedSecond} `) ||
+    normalizedSecond.startsWith(`${normalizedFirst} `)
+  ) {
+    return Math.min(normalizedFirst.length, normalizedSecond.length) /
+      Math.max(normalizedFirst.length, normalizedSecond.length);
+  }
+  const firstWords = new Set(normalizedFirst.split(' '));
+  const secondWords = new Set(normalizedSecond.split(' '));
+  const sharedWords = [...firstWords].filter((word) => secondWords.has(word)).length;
+  return sharedWords / new Set([...firstWords, ...secondWords]).size;
+}
+
+async function fetchArtworkJson(url: string) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`Le service de pochettes a répondu ${response.status}.`);
+    return await response.json();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function saveDownloadedArtwork(uri: string, cacheKey: string, associationKeys: string[]) {
+  if (!uri.startsWith('https://')) return undefined;
+  artworkDirectory.create({ intermediates: true, idempotent: true });
+  const extension = new URL(uri).pathname.match(/\.(png|webp|jpe?g)$/i)?.[1] ?? 'jpg';
+  const localCover = new File(artworkDirectory, getArtworkCacheFilename(cacheKey, extension));
+  if (!localCover.exists) {
+    await File.downloadFileAsync(uri, localCover, { idempotent: true });
+  }
+  if (!localCover.exists) throw new Error('La pochette n’a pas pu être enregistrée localement.');
+  onlineArtworkCache.set(cacheKey, localCover.uri);
+  for (const key of associationKeys) onlineArtworkCache.set(key, localCover.uri);
+  await saveOnlineArtworkCache();
+  return localCover.uri;
 }
 
 function getArtworkCacheFilename(key: string, extension: string) {
@@ -421,9 +479,8 @@ async function findOnlineArtwork(item: MediaFile) {
       const recordingData = (await recordingResponse.json()) as {
         recordings?: { id: string; score?: number; releases?: { id: string }[] }[];
       };
-      const minimumScore = artist ? 70 : 90;
       const recording = (recordingData.recordings ?? []).find(
-        (result) => (result.score ?? 0) >= minimumScore,
+        (result) => (result.score ?? 0) >= (artist ? 70 : 90),
       );
       releaseIds.push(...(recording?.releases ?? []).map((release) => release.id));
 
@@ -439,48 +496,102 @@ async function findOnlineArtwork(item: MediaFile) {
     }
 
     for (const releaseId of [...new Set(releaseIds)].slice(0, 3)) {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-      let response: Response;
       try {
-        response = await fetch(`https://coverartarchive.org/release/${releaseId}`, {
-          headers: { Accept: 'application/json' },
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timeout);
-      }
-      if (response.status === 404) continue;
-      if (!response.ok) throw new Error(`Cover Art Archive a répondu ${response.status}.`);
-      const coverData = (await response.json()) as {
+        const coverData = (await fetchArtworkJson(
+          `https://coverartarchive.org/release/${releaseId}`,
+        )) as {
           images?: {
             front?: boolean;
             image?: string;
             thumbnails?: Record<string, string>;
           }[];
         };
-      const cover = coverData.images?.find((image) => image.front) ?? coverData.images?.[0];
-      const coverUri = cover?.thumbnails?.['500'] ?? cover?.thumbnails?.large ?? cover?.image;
-      if (coverUri?.startsWith('https://')) {
-        artworkDirectory.create({ intermediates: true, idempotent: true });
-        const extension = new URL(coverUri).pathname.match(/\.(png|webp|jpe?g)$/i)?.[1] ?? 'jpg';
-        const localCover = new File(artworkDirectory, getArtworkCacheFilename(cacheKey, extension));
-        if (!localCover.exists) {
-          await File.downloadFileAsync(coverUri, localCover, { idempotent: true });
+        const cover = coverData.images?.find((image) => image.front) ?? coverData.images?.[0];
+        const coverUri = cover?.thumbnails?.['500'] ?? cover?.thumbnails?.large ?? cover?.image;
+        if (coverUri) {
+          const savedUri = await saveDownloadedArtwork(coverUri, cacheKey, artworkCacheKeys);
+          if (savedUri) return savedUri;
         }
-        if (!localCover.exists) throw new Error('La pochette n’a pas pu être enregistrée localement.');
-        onlineArtworkCache.set(cacheKey, localCover.uri);
-        for (const key of artworkCacheKeys) onlineArtworkCache.set(key, localCover.uri);
-        await saveOnlineArtworkCache();
-        return localCover.uri;
+      } catch (error) {
+        console.warn('Pochette MusicBrainz indisponible.', error);
       }
     }
-
-    return undefined;
   } catch (error) {
-    console.warn('Recherche de pochette en ligne impossible.', error);
-    return undefined;
+    console.warn('Recherche MusicBrainz impossible; essai des catalogues musicaux.', error);
   }
+
+  const searchTerm = [artist, title].filter(Boolean).join(' ');
+  const queries = [
+    `artist:"${artist}" track:"${title}"`,
+    searchTerm,
+  ].filter((query, index, all) => all.indexOf(query) === index);
+
+  for (const query of queries) {
+    try {
+      const deezerUrl = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=8`;
+      const deezerData = (await fetchArtworkJson(deezerUrl)) as {
+        data?: {
+          title?: string;
+          artist?: { name?: string };
+          album?: { cover_big?: string; cover_medium?: string; cover?: string };
+        }[];
+      };
+      const deezerMatch = (deezerData.data ?? [])
+        .map((result) => ({
+          score:
+            getTextSimilarity(title, result.title ?? '') * 0.7 +
+            (artist ? getTextSimilarity(artist, result.artist?.name ?? '') * 0.3 : 0.3),
+          uri: result.album?.cover_big ?? result.album?.cover_medium ?? result.album?.cover,
+        }))
+        .filter((result) => result.uri && result.score >= (artist ? 0.62 : 0.52))
+        .sort((first, second) => second.score - first.score)[0];
+      if (deezerMatch?.uri) {
+        const savedUri = await saveDownloadedArtwork(
+          deezerMatch.uri,
+          cacheKey,
+          artworkCacheKeys,
+        );
+        if (savedUri) return savedUri;
+      }
+    } catch (error) {
+      console.warn('Recherche Deezer impossible; essai d’un autre catalogue.', error);
+    }
+  }
+
+  try {
+    const appleUrl =
+      `https://itunes.apple.com/search?entity=song&limit=10&term=${encodeURIComponent(searchTerm)}`;
+    const appleData = (await fetchArtworkJson(appleUrl)) as {
+      results?: {
+        trackName?: string;
+        artistName?: string;
+        artworkUrl100?: string;
+        artworkUrl60?: string;
+      }[];
+    };
+    const appleMatch = (appleData.results ?? [])
+      .map((result) => ({
+        score:
+          getTextSimilarity(title, result.trackName ?? '') * 0.7 +
+          (artist ? getTextSimilarity(artist, result.artistName ?? '') * 0.3 : 0.3),
+        uri: result.artworkUrl100 ?? result.artworkUrl60,
+      }))
+      .filter((result) => result.uri && result.score >= (artist ? 0.62 : 0.52))
+      .sort((first, second) => second.score - first.score)[0];
+    if (appleMatch?.uri) {
+      const highResolutionUri = appleMatch.uri.replace(/\/\d+x\d+bb(?=\.)/, '/600x600bb');
+      const savedUri = await saveDownloadedArtwork(
+        highResolutionUri,
+        cacheKey,
+        artworkCacheKeys,
+      );
+      if (savedUri) return savedUri;
+    }
+  } catch (error) {
+    console.warn('Recherche Apple Music impossible.', error);
+  }
+
+  return undefined;
 }
 
 function getArtworkPalette(name: string) {
