@@ -79,8 +79,15 @@ function getDisplayTitle(item: MediaFile) {
 }
 
 function getArtistArtworkCacheKey(artist: string) {
-  const normalizedArtist = normalizeFolderName(artist).replace(/[^a-z0-9]+/g, '');
+  const normalizedArtist = normalizeFolderName(artist)
+    .split(/\b(?:feat(?:uring)?|ft)\.?\b/i)[0]
+    .replace(/[^a-z0-9]+/g, '');
   return normalizedArtist ? `artist:${normalizedArtist}` : null;
+}
+
+function getAlbumArtworkCacheKey(album: string) {
+  const normalizedAlbum = normalizeFolderName(album).replace(/[^a-z0-9]+/g, '');
+  return normalizedAlbum ? `album:${normalizedAlbum}` : null;
 }
 
 function getArtistArtworkCacheKeys(item: MediaFile) {
@@ -97,9 +104,14 @@ function getArtistArtworkCacheKeys(item: MediaFile) {
   )];
 }
 
-function hasSameArtist(first: MediaFile, second: MediaFile) {
-  const secondArtistKeys = new Set(getArtistArtworkCacheKeys(second));
-  return getArtistArtworkCacheKeys(first).some((key) => secondArtistKeys.has(key));
+function getArtworkAssociationKeys(item: MediaFile) {
+  const albumKey = item.album ? getAlbumArtworkCacheKey(item.album) : null;
+  return [...getArtistArtworkCacheKeys(item), ...(albumKey ? [albumKey] : [])];
+}
+
+function hasSameArtworkGroup(first: MediaFile, second: MediaFile) {
+  const secondKeys = new Set(getArtworkAssociationKeys(second));
+  return getArtworkAssociationKeys(first).some((key) => secondKeys.has(key));
 }
 
 function isPlaylist(value: unknown): value is Playlist {
@@ -326,6 +338,15 @@ function getFilenameSearchTerms(name: string) {
   };
 }
 
+function getArtworkSearchTerms(item: MediaFile) {
+  const filenameTerms = getFilenameSearchTerms(item.name);
+  const titleTerms = item.title ? getFilenameSearchTerms(item.title) : { title: '', artist: '' };
+  return {
+    title: titleTerms.title || filenameTerms.title || item.title || '',
+    artist: item.artist || titleTerms.artist || filenameTerms.artist,
+  };
+}
+
 function getArtworkCacheFilename(key: string, extension: string) {
   let hash = 2166136261;
   for (let index = 0; index < key.length; index += 1) {
@@ -347,17 +368,15 @@ async function storeArtworkBytes(bytes: Uint8Array, mime: string, key: string) {
 }
 
 async function findOnlineArtwork(item: MediaFile) {
-  const filenameTerms = getFilenameSearchTerms(item.name);
-  const title = item.title || filenameTerms.title;
-  const artist = item.artist || filenameTerms.artist;
+  const { title, artist } = getArtworkSearchTerms(item);
   if (!title) return undefined;
 
   const cacheKey = [artist, title, item.album ?? '']
     .map((part) => part.trim().toLocaleLowerCase())
     .join('|');
   await loadOnlineArtworkCache();
-  const artistCacheKey = artist ? getArtistArtworkCacheKey(artist) : null;
-  for (const key of [cacheKey, artistCacheKey]) {
+  const artworkCacheKeys = getArtworkAssociationKeys(item);
+  for (const key of [...artworkCacheKeys, cacheKey]) {
     if (!key) continue;
     const cachedUri = onlineArtworkCache.get(key);
     if (!cachedUri) continue;
@@ -451,7 +470,7 @@ async function findOnlineArtwork(item: MediaFile) {
         }
         if (!localCover.exists) throw new Error('La pochette n’a pas pu être enregistrée localement.');
         onlineArtworkCache.set(cacheKey, localCover.uri);
-        if (artistCacheKey) onlineArtworkCache.set(artistCacheKey, localCover.uri);
+        for (const key of artworkCacheKeys) onlineArtworkCache.set(key, localCover.uri);
         await saveOnlineArtworkCache();
         return localCover.uri;
       }
@@ -636,7 +655,7 @@ export default function App() {
 
   const applyArtworkToRelatedTracks = useCallback(async (item: MediaFile, artworkUri: string) => {
     const matches = (track: MediaFile) =>
-      track.uri === item.uri || hasSameArtist(item, track);
+      track.uri === item.uri || hasSameArtworkGroup(item, track);
     const updateTrack = (track: MediaFile) =>
       matches(track) && !track.artworkUri ? { ...track, artworkUri } : track;
 

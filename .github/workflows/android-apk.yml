@@ -52,5 +52,5 @@ jobs:
           tag="tempo-apk-${GITHUB_SHA::7}"
           gh release create "$tag" Tempo.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "Tempo 1.2.4 Android APK" \
-            --notes "APK Android 1.2.4 générée depuis le commit ${GITHUB_SHA}"
+            --title "Tempo 1.2.5 Android APK" \
+            --notes "APK Android 1.2.5 générée depuis le commit ${GITHUB_SHA}"
