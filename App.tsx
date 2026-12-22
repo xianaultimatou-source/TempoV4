@@ -384,12 +384,174 @@ function findArtworkMatch<T>(
   const exactTitleMatches = candidates.filter(
     (candidate) => normalizeArtworkSearchText(getTitle(candidate)) === normalizedTitle,
   );
+  if (artist) return undefined;
+
   const matchingArtists = new Set(
     exactTitleMatches.map((candidate) => normalizeArtworkSearchText(getArtist(candidate))),
   );
-  return exactTitleMatches.length > 0 && matchingArtists.size === 1
+  return exactTitleMatches.length > 0 && matchingArtists.size === 1 && !matchingArtists.has('')
     ? exactTitleMatches[0]
     : undefined;
+}
+
+function getYoutubeText(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (!value || typeof value !== 'object') return '';
+  const record = value as Record<string, unknown>;
+  if (typeof record.simpleText === 'string') return record.simpleText;
+  if (Array.isArray(record.runs)) {
+    return record.runs
+      .map((run) =>
+        run && typeof run === 'object' && typeof (run as Record<string, unknown>).text === 'string'
+          ? (run as Record<string, string>).text
+          : '',
+      )
+      .join('');
+  }
+  return '';
+}
+
+function getYoutubeThumbnail(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+  if (Array.isArray(record.thumbnails)) {
+    const thumbnails = record.thumbnails
+      .filter(
+        (thumbnail): thumbnail is Record<string, unknown> =>
+          Boolean(thumbnail) &&
+          typeof thumbnail === 'object' &&
+          typeof (thumbnail as Record<string, unknown>).url === 'string',
+      )
+      .sort(
+        (first, second) =>
+          Number(second.width ?? 0) * Number(second.height ?? 0) -
+          Number(first.width ?? 0) * Number(first.height ?? 0),
+      );
+    if (typeof thumbnails[0]?.url === 'string') return thumbnails[0].url;
+  }
+  for (const child of Object.values(record)) {
+    const thumbnail = getYoutubeThumbnail(child);
+    if (thumbnail) return thumbnail;
+  }
+  return undefined;
+}
+
+function extractYoutubeInitialData(html: string): unknown {
+  const markers = ['var ytInitialData =', 'ytInitialData =', '"ytInitialData":'];
+  let markerIndex = -1;
+  for (const marker of markers) {
+    markerIndex = html.indexOf(marker);
+    if (markerIndex >= 0) {
+      markerIndex += marker.length;
+      break;
+    }
+  }
+  if (markerIndex < 0) throw new Error('Résultats YouTube introuvables.');
+
+  const start = html.indexOf('{', markerIndex);
+  if (start < 0) throw new Error('Réponse YouTube invalide.');
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let index = start; index < html.length; index += 1) {
+    const character = html[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') inString = true;
+    else if (character === '{') depth += 1;
+    else if (character === '}') {
+      depth -= 1;
+      if (depth === 0) return JSON.parse(html.slice(start, index + 1)) as unknown;
+    }
+  }
+  throw new Error('Réponse YouTube incomplète.');
+}
+
+type YoutubeArtworkResult = {
+  title: string;
+  artist: string;
+  artworkUri?: string;
+};
+
+function findYoutubeArtworkResults(value: unknown, results: YoutubeArtworkResult[] = []) {
+  if (!value || typeof value !== 'object') return results;
+  if (Array.isArray(value)) {
+    for (const item of value) findYoutubeArtworkResults(item, results);
+    return results;
+  }
+
+  const record = value as Record<string, unknown>;
+  const video = record.videoRenderer;
+  const musicTrack = record.musicResponsiveListItemRenderer;
+  const renderer =
+    (video && typeof video === 'object' ? video : undefined) ??
+    (musicTrack && typeof musicTrack === 'object' ? musicTrack : undefined);
+
+  if (renderer && typeof renderer === 'object') {
+    const item = renderer as Record<string, unknown>;
+    const columns = Array.isArray(item.flexColumns) ? item.flexColumns : [];
+    const getColumnText = (index: number) => {
+      const column = columns[index];
+      if (!column || typeof column !== 'object') return '';
+      const columnRecord = column as Record<string, unknown>;
+      const flexColumn = columnRecord.musicResponsiveListItemFlexColumnRenderer;
+      return flexColumn && typeof flexColumn === 'object'
+        ? getYoutubeText((flexColumn as Record<string, unknown>).text)
+        : '';
+    };
+    const title = getYoutubeText(item.title) || getColumnText(0);
+    const artist =
+      getYoutubeText(item.ownerText) ||
+      getYoutubeText(item.shortBylineText) ||
+      getYoutubeText(item.longBylineText) ||
+      getColumnText(1).split(/\s[•·]\s/)[0].trim();
+    const artworkUri = getYoutubeThumbnail(item.thumbnail);
+    if (title && artworkUri) results.push({ title, artist, artworkUri });
+  }
+
+  for (const child of Object.values(record)) findYoutubeArtworkResults(child, results);
+  return results;
+}
+
+async function findYoutubeArtwork(
+  title: string,
+  artist: string,
+  cacheKey: string,
+) {
+  try {
+    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+      [artist, title].filter(Boolean).join(' '),
+    )}`;
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12000);
+    let html: string;
+    try {
+      const response = await fetch(url, {
+        headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Linux; Android 10)' },
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error(`YouTube a répondu ${response.status}.`);
+      html = await response.text();
+    } finally {
+      clearTimeout(timeout);
+    }
+    const results = findYoutubeArtworkResults(extractYoutubeInitialData(html));
+    const match = findArtworkMatch(
+      results,
+      title,
+      artist,
+      (result) => result.title,
+      (result) => result.artist,
+    );
+    if (match?.artworkUri) return await saveDownloadedArtwork(match.artworkUri, cacheKey);
+  } catch (error) {
+    console.warn('Recherche YouTube impossible.', error);
+  }
+  return undefined;
 }
 
 async function fetchArtworkJson(url: string) {
@@ -616,7 +778,7 @@ async function findOnlineArtwork(item: MediaFile, refresh = false) {
     console.warn('Recherche Apple Music impossible.', error);
   }
 
-  return undefined;
+  return await findYoutubeArtwork(title, artist, cacheKey);
 }
 
 function getArtworkPalette(name: string) {
