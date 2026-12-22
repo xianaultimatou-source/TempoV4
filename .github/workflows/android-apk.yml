@@ -37,20 +37,20 @@ jobs:
         run: ./gradlew assembleRelease
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk TempV2.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk Tempo.apk
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: TempV2-Android
-          path: TempV2.apk
+          name: Tempo-Android
+          path: Tempo.apk
 
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="tempo-apk-${GITHUB_SHA::7}"
-          gh release create "$tag" TempV2.apk \
+          gh release create "$tag" Tempo.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "TempV2 Android APK" \
-            --notes "APK Android générée depuis le commit ${GITHUB_SHA}"
+            --title "Tempo 1.2.3 Android APK" \
+            --notes "APK Android 1.2.3 générée depuis le commit ${GITHUB_SHA}"
