@@ -15,7 +15,8 @@ Lecteur mobile de fichiers audio MP3 et de vidéos MP4, construit avec Expo et R
 - Lecture successive des pistes d’une playlist, audio ou vidéo
 - Boucle du morceau en cours ou boucle complète de la playlist
 - Visualiseur audio en temps réel à partir du signal du morceau
-- Recherche facultative de pochettes sur MusicBrainz, Cover Art Archive, Deezer et Apple Music si le MP3 n’en contient pas
+- Recherche facultative de pochettes sur MusicBrainz, Cover Art Archive, Deezer et Apple Music avec validation stricte du titre et de l’artiste
+- Vérification à la demande des pochettes existantes; seules les correspondances fiables remplacent les images actuelles
 - Pochettes trouvées téléchargées dans le stockage privé pour rester visibles hors ligne
 - Lecture audio en arrière-plan et commandes précédent/suivant sur l’écran de verrouillage Android
 - Lecture vidéo avec commandes natives
@@ -35,3 +36,5 @@ Le visualiseur Android demande l’autorisation audio uniquement lorsqu’il est
 il analyse le signal lu et n’enregistre pas le microphone.
 La recherche de pochettes en ligne ne démarre qu’après confirmation lors de l’import,
 ou lorsque l’utilisateur appuie sur « Rechercher les pochettes manquantes ».
+« Corriger les pochettes existantes » relance une recherche précise et conserve l’image
+actuelle si les catalogues ne confirment pas le titre.
