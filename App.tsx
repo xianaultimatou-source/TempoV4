@@ -517,37 +517,81 @@ function findYoutubeArtworkResults(value: unknown, results: YoutubeArtworkResult
   return results;
 }
 
+function findYoutubeArtworkMatch(
+  results: YoutubeArtworkResult[],
+  title: string,
+  artist: string,
+) {
+  if (!artist) {
+    return findArtworkMatch(
+      results,
+      title,
+      '',
+      (result) => result.title,
+      (result) => result.artist,
+    );
+  }
+
+  const expectedTitle = normalizeArtworkSearchText(title);
+  const expectedArtist = normalizeArtworkSearchText(artist);
+  return results.find((result) => {
+    const candidateTitle = normalizeArtworkSearchText(result.title);
+    const candidateArtist = normalizeArtworkSearchText(
+      result.artist.replace(/\s*-\s*(?:topic|vevo)\s*$/i, ''),
+    );
+    const titleMatches =
+      getTextSimilarity(title, result.title) >= 0.9 ||
+      (` ${candidateTitle} `.includes(` ${expectedTitle} `) &&
+        ` ${candidateTitle} `.includes(` ${expectedArtist} `));
+    const artistMatches =
+      candidateArtist === expectedArtist ||
+      ` ${candidateArtist} `.includes(` ${expectedArtist} `) ||
+      (` ${candidateTitle} `.includes(` ${expectedArtist} `) &&
+        ` ${candidateTitle} `.includes(` ${expectedTitle} `));
+    return titleMatches && artistMatches;
+  });
+}
+
 async function findYoutubeArtwork(
   title: string,
   artist: string,
   cacheKey: string,
 ) {
   try {
-    const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+    const queries = [...new Set([
       [artist, title].filter(Boolean).join(' '),
-    )}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    let html: string;
-    try {
-      const response = await fetch(url, {
-        headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Linux; Android 10)' },
-        signal: controller.signal,
-      });
-      if (!response.ok) throw new Error(`YouTube a répondu ${response.status}.`);
-      html = await response.text();
-    } finally {
-      clearTimeout(timeout);
+      `"${title}"`,
+    ])];
+    const endpoints = [
+      (query: string) => `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`,
+      (query: string) => `https://music.youtube.com/search?q=${encodeURIComponent(query)}`,
+    ];
+
+    for (const endpoint of endpoints) {
+      for (const query of queries) {
+        try {
+          const controller = new AbortController();
+          const timeout = setTimeout(() => controller.abort(), 8000);
+          let html: string;
+          try {
+            const response = await fetch(endpoint(query), {
+              headers: { Accept: 'text/html', 'User-Agent': 'Mozilla/5.0 (Linux; Android 10)' },
+              signal: controller.signal,
+            });
+            if (!response.ok) throw new Error(`YouTube a répondu ${response.status}.`);
+            html = await response.text();
+          } finally {
+            clearTimeout(timeout);
+          }
+
+          const results = findYoutubeArtworkResults(extractYoutubeInitialData(html));
+          const match = findYoutubeArtworkMatch(results, title, artist);
+          if (match?.artworkUri) return await saveDownloadedArtwork(match.artworkUri, cacheKey);
+        } catch (error) {
+          console.warn('Une recherche YouTube n’a pas abouti.', error);
+        }
+      }
     }
-    const results = findYoutubeArtworkResults(extractYoutubeInitialData(html));
-    const match = findArtworkMatch(
-      results,
-      title,
-      artist,
-      (result) => result.title,
-      (result) => result.artist,
-    );
-    if (match?.artworkUri) return await saveDownloadedArtwork(match.artworkUri, cacheKey);
   } catch (error) {
     console.warn('Recherche YouTube impossible.', error);
   }
