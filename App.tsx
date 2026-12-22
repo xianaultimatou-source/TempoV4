@@ -314,12 +314,16 @@ function getFilenameSearchTerms(name: string) {
 function getArtworkSearchTerms(item: MediaFile) {
   const filenameTerms = getFilenameSearchTerms(item.name);
   const titleTerms = item.title ? getFilenameSearchTerms(item.title) : { title: '', artist: '' };
-  const rawTitle = titleTerms.title || filenameTerms.title || item.title || '';
-  const bracketedArtist = rawTitle.match(/^[【[]([^】\]]+)[】\]]/)?.[1] ?? '';
+  const rawTitle = titleTerms.title || item.title || filenameTerms.title;
+  const bracketedArtist =
+    rawTitle.match(/^\s*[【[]([^】\]]+)[】\]]/)?.[1] ??
+    filenameTerms.title.match(/^\s*[【[]([^】\]]+)[】\]]/)?.[1] ??
+    '';
   const filenameArtist = /^\d+$/.test(filenameTerms.artist) ? '' : filenameTerms.artist;
   const cleanTitle = (value: string) =>
     value
-      .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+      .replace(/^\s*[【[][^】\]]+[】\]]\s*/, '')
+      .replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|［[^］]*］/g, ' ')
       .replace(/\b(?:official|audio|video|lyrics?|clip|visualizer|hd|4k)\b/gi, ' ')
       .replace(/\s+/g, ' ')
       .trim();
@@ -331,9 +335,9 @@ function getArtworkSearchTerms(item: MediaFile) {
 
 function normalizeArtworkSearchText(value: string) {
   return normalizeFolderName(value)
-    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\[[^\]]*\]|\([^)]*\)|（[^）]*）|［[^］]*］/g, ' ')
     .replace(/\b(?:official|audio|video|lyrics?|clip|visualizer|hd|4k)\b/gi, ' ')
-    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
 
@@ -527,7 +531,8 @@ function findYoutubeArtworkMatch(
     const normalizedTitle = normalizeArtworkSearchText(candidateTitle);
     return (
       getTextSimilarity(title, candidateTitle) >= 0.9 ||
-      (expectedTitle.length >= 4 && ` ${normalizedTitle} `.includes(` ${expectedTitle} `))
+      (Array.from(expectedTitle).filter((character) => /[\p{L}\p{N}]/u.test(character)).length >= 2 &&
+        ` ${normalizedTitle} `.includes(` ${expectedTitle} `))
     );
   };
 
