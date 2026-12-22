@@ -83,14 +83,23 @@ function getArtistArtworkCacheKey(artist: string) {
   return normalizedArtist ? `artist:${normalizedArtist}` : null;
 }
 
+function getArtistArtworkCacheKeys(item: MediaFile) {
+  const artistCandidates = [
+    item.artist,
+    getFilenameSearchTerms(item.name).artist,
+    getFilenameSearchTerms(getDisplayTitle(item)).artist,
+  ];
+  return [...new Set(
+    artistCandidates
+      .filter((artist): artist is string => Boolean(artist))
+      .map(getArtistArtworkCacheKey)
+      .filter((key): key is string => key !== null),
+  )];
+}
+
 function hasSameArtist(first: MediaFile, second: MediaFile) {
-  const firstArtist = getArtistArtworkCacheKey(
-    first.artist || getFilenameSearchTerms(first.name).artist,
-  );
-  const secondArtist = getArtistArtworkCacheKey(
-    second.artist || getFilenameSearchTerms(second.name).artist,
-  );
-  return firstArtist !== null && firstArtist === secondArtist;
+  const secondArtistKeys = new Set(getArtistArtworkCacheKeys(second));
+  return getArtistArtworkCacheKeys(first).some((key) => secondArtistKeys.has(key));
 }
 
 function isPlaylist(value: unknown): value is Playlist {
@@ -628,17 +637,20 @@ export default function App() {
   const applyArtworkToRelatedTracks = useCallback(async (item: MediaFile, artworkUri: string) => {
     const matches = (track: MediaFile) =>
       track.uri === item.uri || hasSameArtist(item, track);
+    const updateTrack = (track: MediaFile) =>
+      matches(track) && !track.artworkUri ? { ...track, artworkUri } : track;
+
     setMediaFiles((current) =>
-      current.map((track) =>
-        matches(track) && !track.artworkUri ? { ...track, artworkUri } : track,
-      ),
+      current.map(updateTrack),
     );
+    playbackQueue.current = {
+      ...playbackQueue.current,
+      tracks: playbackQueue.current.tracks.map(updateTrack),
+    };
 
     const updatedPlaylists = playlistsRef.current.map((playlist) => ({
       ...playlist,
-      tracks: playlist.tracks.map((track) =>
-        matches(track) && !track.artworkUri ? { ...track, artworkUri } : track,
-      ),
+      tracks: playlist.tracks.map(updateTrack),
     }));
     if (updatedPlaylists.some((playlist, index) =>
       playlist.tracks.some((track, trackIndex) =>
@@ -646,6 +658,20 @@ export default function App() {
       ),
     )) {
       await savePlaylists(updatedPlaylists);
+    }
+
+    const selectedTrack = playbackQueue.current.tracks.find(
+      (track) => track.uri === playbackQueue.current.selectedUri,
+    );
+    if (selectedTrack?.artworkUri) {
+      audioPlaylistRef.current.updateLockScreenMetadata({
+        title: getDisplayTitle(selectedTrack),
+        artist:
+          selectedTrack.artist ||
+          getFilenameSearchTerms(selectedTrack.name).artist ||
+          'Fichier local',
+        artworkUrl: selectedTrack.artworkUri,
+      });
     }
   }, [savePlaylists]);
 
@@ -785,11 +811,14 @@ export default function App() {
   useEffect(() => {
     audioPlaylistRef.current = audioPlaylist;
     playerRef.current = player;
+    audioPlaylistRef.current.muted = true;
+    playerRef.current.volume = 1;
   }, [audioPlaylist, player]);
 
   useEffect(() => {
     audioPlaylistRef.current.loop =
       loopMode === 'track' ? 'single' : loopMode === 'playlist' ? 'all' : 'none';
+    playerRef.current.loop = loopMode === 'track';
   }, [audioPlaylist, loopMode]);
 
   useEffect(() => {
@@ -802,7 +831,8 @@ export default function App() {
       true,
       {
         title: getDisplayTitle(item),
-        artist: item.artist || 'Fichier local',
+        artist: item.artist || getFilenameSearchTerms(item.name).artist || 'Fichier local',
+        artworkUrl: item.artworkUri,
       },
       {
         showSeekBackward: true,
@@ -825,7 +855,8 @@ export default function App() {
       setSelectedUri(item.uri);
       audioPlaylist.updateLockScreenMetadata({
         title: getDisplayTitle(item),
-        artist: item.artist || 'Fichier local',
+        artist: item.artist || getFilenameSearchTerms(item.name).artist || 'Fichier local',
+        artworkUrl: item.artworkUri,
       });
     });
     return () => subscription.remove();
@@ -837,11 +868,14 @@ export default function App() {
       return;
     }
 
-    playerRef.current.volume = 0;
     player.replace(selectedMedia.uri);
+  }, [player, selectedMedia?.kind, selectedMedia?.uri]);
+
+  useEffect(() => {
+    if (selectedMedia?.kind !== 'audio') return;
     if (audioStatus.playing) player.play();
     else player.pause();
-  }, [audioStatus.playing, player, selectedMedia?.kind, selectedMedia?.uri]);
+  }, [audioStatus.playing, player, selectedMedia?.kind]);
 
   useEffect(() => {
     if (
@@ -892,7 +926,7 @@ export default function App() {
             count += 1;
           }
         }
-        return Math.max(0.06, Math.min(1, Math.sqrt(energy / Math.max(count, 1)) * 3));
+        return Math.max(0.06, Math.min(1, Math.sqrt(energy / Math.max(count, 1)) * 6));
       });
       setVisualizerLevels(levels);
     });
